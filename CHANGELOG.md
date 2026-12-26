@@ -10,6 +10,7 @@
 - An unsupported lobby menu file no longer stops the launch; Underglow, Wheel Camber and the added lobby backgrounds are skipped with a notice instead.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Fixed Decal Studio saving pictures and decals with red and blue swapped. Save decals made in earlier versions again to correct them.
+- Preserved shading and opacity when tinting DXT item textures.
 - Fixed the installation check asking to reinstall because of a file that is not part of RocketSwap (RS-D06).
 - Press Ctrl+K or click Search features in the title bar to jump to a page, plugin or settings tab.
 - When Windows blocks new files in the Rocket League save folder, RocketSwap now says so and names the setting to change (RS-S09) instead of reporting a missing file.
