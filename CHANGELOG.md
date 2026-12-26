@@ -7,6 +7,7 @@
 - Christmas Branding now runs from December 1 to December 25 and hands over to New Year Branding on December 26. The Holiday '26 event banner still stays until January 5.
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
 - Fixed recovery stopping every launch (RS-R02) after the launcher had already put an official game file back.
+- Fixed some detailed custom ball textures failing to fit in the texture cache.
 - An unsupported lobby menu file no longer stops the launch; Underglow, Wheel Camber and the added lobby backgrounds are skipped with a notice instead.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Fixed Decal Studio saving pictures and decals with red and blue swapped. Save decals made in earlier versions again to correct them.
