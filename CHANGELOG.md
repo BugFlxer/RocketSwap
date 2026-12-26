@@ -3,6 +3,7 @@
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Press Ctrl+K or click Search features in the title bar to jump to a page, plugin or settings tab.
+- Fixed stale custom textures after replacing an image with one of the same size and timestamp.
 
 # RocketSwap v2.8.4
 
