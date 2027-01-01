@@ -1,4 +1,5 @@
 #include "ui/pages/MiscellaneousPage.h"
+#include "ui/navigation/Plugins.h"
 #include "backend/ArenaColors.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
@@ -9,6 +10,7 @@
 #include "ui/pages/ProfilePicturePanel.h"
 #include "app/HolidayEvent.h"
 #include "ui/components/HolidayEventModal.h"
+#include "ui/components/Modal.h"
 
 #include <algorithm>
 #include <array>
@@ -190,44 +192,8 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     PageHeader(TakeTop(area, PageHeaderHeight(app::PageDescription(app::PageId::Miscellaneous), width)),
                "Miscellaneous", app::PageDescription(app::PageId::Miscellaneous));
 
-    enum class ToolCategory { Visuals = 1, Gameplay = 2, Utility = 3 };
-    struct Tool {
-        const char* label;
-        const char* description;
-        ToolCategory category;
-    };
-    // Keep these indices paired with the feature handlers below.
-    static constexpr std::array tools{
-        Tool{"Arena Colors", "Set the colors for the blue and orange teams.", ToolCategory::Visuals},
-        Tool{"Car Colors", "Customize your garage color palette.", ToolCategory::Visuals},
-        Tool{"Ping Spoof", "Configure ping display and view diagnostics.", ToolCategory::Utility},
-        Tool{"Profile Pictures", "Set your local profile picture.", ToolCategory::Visuals},
-        Tool{"Performance", "Configure the FPS and frame-time display.", ToolCategory::Utility},
-        Tool{"Underglow", "Configure underglow and brightness.", ToolCategory::Visuals},
-        Tool{"Lobby", "Choose an arena for the main menu.", ToolCategory::Visuals},
-        Tool{"Camera", "Adjust extended camera ranges.", ToolCategory::Gameplay},
-        Tool{"Custom Sounds", "Manage replacement sound effects.", ToolCategory::Utility},
-        Tool{"Quick Chat", "Set up custom quick chat messages.", ToolCategory::Utility},
-        Tool{"Wheel Camber", "Adjust how your wheels are angled.", ToolCategory::Visuals},
-        Tool{"Instant Suite", "Choose what happens after a match.", ToolCategory::Gameplay},
-        Tool{"Custom Cars", "Manage custom car models.", ToolCategory::Visuals},
-        Tool{"Wheel Trim", "Customize wheel trim colors.", ToolCategory::Visuals},
-        Tool{"Headlights", "Customize your local headlight color.", ToolCategory::Visuals},
-        Tool{"Match Map", "Always play matches on your chosen arena.", ToolCategory::Gameplay},
-        Tool{"Reset Indicator", "Customize the color of your flip reset indicator.", ToolCategory::Gameplay},
-        Tool{"Demo Smoke", "Hide demolition smoke clouds for clearer visibility.", ToolCategory::Gameplay},
-        Tool{"Invite by ID", "Send a live in-game party invite to anyone by their Epic ID.", ToolCategory::Utility},
-        Tool{"Auto GG", "Automatically send 'gg' in chat when a match ends.", ToolCategory::Gameplay},
-        Tool{"Car Trim", "Customize your car trim/outline color or enable rainbow mode.", ToolCategory::Visuals},
-        Tool{"Boost Colors", "Customize your boost color or enable rainbow mode.", ToolCategory::Visuals},
-        Tool{"Map Merge", "Play one arena's field inside another arena's surroundings.", ToolCategory::Gameplay},
-        Tool{"Aerial Trainer", "Match approaching ghost cars mid-air in Freeplay.", ToolCategory::Gameplay},
-    };
-    // Flat display order without section headers (index 5 / Underglow removed).
-    static constexpr std::array order{
-        0, 1, 20, 21, 3, 10, 12, 13, 14, 16,
-        2, 4, 6, 15, 22, 23, 17, 18, 19, 7, 8, 9, 11
-    };
+    using plugins::tools;
+    using plugins::order;
     if (selectedTab_ == 5) selectedTab_ = 0;
 
     auto containsIgnoreCase = [](const char* haystack, const std::string& needle) {
@@ -346,6 +312,8 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 21) DrawBoostColors(area, context);
     else if (selectedTab_ == 22) DrawMapMerge(area, context);
     else if (selectedTab_ == 23) DrawAerialTrainer(area, context);
+    else if (selectedTab_ == 24) DrawFakeCredits(area, context);
+    else if (selectedTab_ == 25) DrawFakeDrops(area, context);
 
 }
 
@@ -1106,36 +1074,38 @@ void MiscellaneousPage::DrawLobby(const ImRect& content, PageContext& context) {
     ImRect area = MiscToolColumn(content.GetWidth());
     auto* dl = ImGui::GetWindowDrawList();
     auto config = svc->MainMenuBackground();
-    const bool christmasLocked = app::HolidayEvent::IsChristmasLobbyActive();
+    const auto lobbySeason = app::HolidayEvent::LobbySeason();
+    const BrandingText* branding = lobbySeason ? &TextFor(*lobbySeason) : nullptr;
 
     // Compact status card matching Match Map pixel-for-pixel
-    const char* lockNote =
-        "Lobby selection is locked while Christmas Branding (Intro + Lobby) is active. "
-        "Switch to Intro only or Off to choose another arena.";
-    const float lockNoteH = christmasLocked
-        ? (m.sm + draw::TextWrappedHeight(type::Role::Caption, area.GetWidth() - m.xl * 2.f, lockNote))
+    const std::string lockNote = branding
+        ? std::string("Lobby selection is locked while ") + branding->name + " (Intro + Lobby) is active. "
+          "Switch to Intro only or Off to choose another arena."
+        : std::string();
+    const float lockNoteH = branding
+        ? (m.sm + draw::TextWrappedHeight(type::Role::Caption, area.GetWidth() - m.xl * 2.f, lockNote.c_str()))
         : 0.f;
     const float statusH = m.lg * 2.f + std::round(34.f * scale) + lockNoteH;
     const ImRect current = TakeTop(area, statusH);
     Surface(current);
     ImRect sBody = Inset(current, m.xl, m.lg);
     ImRect topRow = TakeTop(sBody, std::round(34.f * scale));
-    if (christmasLocked) {
+    if (branding) {
         ButtonOptions unlock;
         unlock.size = ButtonSize::Small;
         unlock.variant = ButtonVariant::Secondary;
         const ImRect action = RightCenter(topRow, ImVec2(ButtonWidth("Switch to Intro only", unlock), ButtonHeight(ButtonSize::Small)));
-        if (Button("##unlockChristmasLobby", action, "Switch to Intro only", unlock)) {
-            ApplyChristmasBrandingChoice(app::ChristmasBrandingMode::IntroOnly, context);
-            PushToast(ToastTone::Success, "Snowy lobby unlocked",
-                      "Christmas Intro Branding stays on; you can now choose any lobby arena below.");
+        if (Button("##unlockSeasonalLobby", action, "Switch to Intro only", unlock)) {
+            ApplyBrandingChoice(*lobbySeason, app::BrandingMode::IntroOnly, context);
+            PushToast(ToastTone::Success, "Lobby unlocked",
+                      std::string(branding->name) + " stays on; you can now choose any lobby arena below.");
         }
         topRow.Max.x = action.Min.x - m.lg;
-        draw::TextIn(dl, type::Role::BodyStrong, topRow, c.textPrimary,
-                     "Selected arena: Utopia Coliseum (Snowy) (Christmas Branding)");
+        const std::string selected = std::string("Selected arena: ") + BrandingArena(*lobbySeason) + " (" + branding->name + ")";
+        draw::TextIn(dl, type::Role::BodyStrong, topRow, c.textPrimary, selected.c_str());
         SkipTop(sBody, m.sm);
         draw::TextWrapped(dl, type::Role::Caption, sBody.Min, sBody.GetWidth(),
-                          c.textSecondary, lockNote);
+                          c.textSecondary, lockNote.c_str());
     } else {
         ButtonOptions reset;
         reset.size = ButtonSize::Small;
@@ -1190,16 +1160,16 @@ void MiscellaneousPage::DrawLobby(const ImRect& content, PageContext& context) {
         const char* preview = LobbyPreviewMap(arena.id);
         const platform::Texture tex = preview ? context.Image(MapPreviewPath(preview)) : platform::Texture{};
         const std::string cardId = std::string("##lobby_") + arena.id;
-        const bool isSelected = christmasLocked
-            ? (std::string_view(arena.id) == "MMBG_UtopiaSnow")
+        const bool isSelected = branding
+            ? (std::string_view(arena.id) == branding->arenaId)
             : (config.enabled && config.id == arena.id);
-        if (MapPreviewCard(cardId.c_str(), box, tex, arena.label, isSelected, !christmasLocked) && !christmasLocked) {
+        if (MapPreviewCard(cardId.c_str(), box, tex, arena.label, isSelected, !branding) && !branding) {
             config.enabled = true; config.extra = false; config.id = arena.id;
             const bool saved = svc->SetMainMenuBackground(config);
             PushToast(saved ? ToastTone::Success : ToastTone::Error, "Lobby",
                       saved ? "Arena saved. Connected lobbies update within a few seconds." : svc->LastError().c_str());
         }
-        if (christmasLocked && !isSelected) {
+        if (branding && !isSelected) {
             dl->AddRectFilled(box.Min, box.Max, IM_COL32(8, 11, 18, 130), m.radiusMd);
         }
     }
@@ -2182,5 +2152,408 @@ void MiscellaneousPage::DrawBoostColors(const ImRect& content, PageContext&) {
     ReserveTo(area.Min.y + PageBottomPadding());
     EndScrollArea();
 }
+
+void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##miscFakeCredits", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto* dl = ImGui::GetWindowDrawList();
+    auto settings = backend::LoadAppearance();
+    if (!fakeCreditsLoaded_) {
+        fakeCreditsInput_ = std::to_string(settings.creditsAmount);
+        fakeTourCreditsInput_ = std::to_string(settings.tournamentCreditsAmount);
+        fakeCreditsLoaded_ = true;
+    }
+
+    auto save = [&](const char* toastMsg) {
+        settings.fakeWalletRevision++;
+        std::string error;
+        if (!backend::SaveAppearance(settings, error)) {
+            PushToast(ToastTone::Error, "Fake Credits", error.c_str());
+        } else {
+            backend::ResetFakeWalletBalance();
+            if (toastMsg && *toastMsg) {
+                PushToast(ToastTone::Success, "Fake Credits", toastMsg);
+            }
+        }
+    };
+
+    auto parseAmount = [](const std::string& text, int& out) -> bool {
+        if (text.empty() || text.size() > 10) return false;
+        if (!std::all_of(text.begin(), text.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; })) return false;
+        try {
+            const long long v = std::stoll(text);
+            if (v < 0 || v > 2000000000) return false;
+            out = static_cast<int>(v);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+
+    const float toggleW = ToggleSize().x;
+    const auto drawCurrencyCard = [&](const char* cardId, const char* title, const char* help,
+                                      const char* placeholder, bool& enabled, int& amount,
+                                      std::string& input, int toggleAction, int saveAction) {
+        const float rowH = ListRowHeight(help, area.GetWidth() - m.xl * 2.0f - toggleW - m.x3l);
+        const float panelH = rowH + m.md * 2.f + 36.f * scale + m.md + 36.f * scale + m.lg;
+        const ImRect panel = TakeTop(area, panelH);
+        Surface(panel);
+        ImRect body = Inset(panel, 0.0f, m.md);
+
+        const ImRect toggleRow = TakeTop(body, rowH);
+        bool nextEnabled = enabled;
+        if (Toggle((std::string("##toggle_") + cardId).c_str(),
+                   ListRow(toggleRow, title, help, toggleW, false, ToggleSize().y),
+                   nextEnabled)) {
+            if (nextEnabled && !settings.fakeCreditsDisclaimerAccepted) {
+                pendingFakeCreditsAction_ = toggleAction;
+                OpenModal("##fakeCreditsDisclaimer");
+            } else {
+                enabled = nextEnabled;
+                save(enabled ? "Enabled for next launch." : "Disabled for next launch.");
+            }
+        }
+
+        ImRect controls = Inset(body, m.xl, 0.0f);
+        SkipTop(controls, m.sm);
+        TextFieldOptions fieldOpt;
+        fieldOpt.placeholder = placeholder;
+        TextField((std::string("##amount_") + cardId).c_str(), TakeTop(controls, 36.f * scale), input, fieldOpt);
+
+        int parsed = 0;
+        const bool valid = parseAmount(input, parsed);
+        SkipTop(controls, m.md);
+        ImRect actions = TakeTop(controls, 36.f * scale);
+
+        ButtonOptions saveBtn;
+        saveBtn.variant = ButtonVariant::Primary;
+        saveBtn.disabled = !valid;
+        if (Button((std::string("##save_") + cardId).c_str(), TakeLeft(actions, 150.f * scale), "Save amount", saveBtn)) {
+            if (!settings.fakeCreditsDisclaimerAccepted) {
+                pendingFakeCreditsAction_ = saveAction;
+                pendingFakeCreditsAmount_ = parsed;
+                OpenModal("##fakeCreditsDisclaimer");
+            } else {
+                enabled = true;
+                amount = parsed;
+                save("Amount saved for next launch.");
+            }
+        }
+        actions.Min.x += m.md;
+        ButtonOptions resetBtn;
+        resetBtn.variant = ButtonVariant::Secondary;
+        if (Button((std::string("##reset_") + cardId).c_str(), TakeLeft(actions, 120.f * scale), "Reset", resetBtn)) {
+            enabled = false;
+            amount = 0;
+            input = "0";
+            save("Reset to 0 and disabled.");
+        }
+    };
+
+    drawCurrencyCard(
+        "credits",
+        "Fake Credits (Experimental)",
+        "Client-side Credits balance for the Item Shop. Purchases deduct locally and spawn items into RocketSwap.",
+        "Credits amount (0 - 2000000000)",
+        settings.creditsEnabled,
+        settings.creditsAmount,
+        fakeCreditsInput_,
+        1, 3);
+
+    SkipTop(area, m.lg);
+
+    drawCurrencyCard(
+        "tourCredits",
+        "Fake Tournament Credits (Experimental)",
+        "Client-side Tournament Credits balance for Tournament Cups. Redeemed rewards spawn into RocketSwap.",
+        "Tournament Credits amount (0 - 2000000000)",
+        settings.tournamentCreditsEnabled,
+        settings.tournamentCreditsAmount,
+        fakeTourCreditsInput_,
+        2, 4);
+
+    SkipTop(area, m.md);
+    draw::TextIn(dl, type::Role::Caption, TakeTop(area, 24.f * scale), c.textSecondary,
+                 "Changes apply on your next launch through RocketSwap. Turning a toggle off takes effect after Rocket League closes.");
+
+    const char* disclaimerText =
+        "Fake credits are only visible to you, and purchases are meant to stay on your PC. "
+        "Real purchases (credits, Rocket Pass, blueprints) are blocked while this is on. "
+        "This feature is still being tested, and a bug could cause a real purchase. "
+        "We recommend using it on an account with no real credits. "
+        "RocketSwap isn't responsible for real credits spent and can't refund them.";
+    ModalOptions modalOpt;
+    modalOpt.title = "Experimental feature";
+    modalOpt.width = 480.f * scale;
+    const float bodyW = modalOpt.width - m.xl * 2.f;
+    const float bodyH = draw::TextWrappedHeight(type::Role::Body, bodyW, disclaimerText) + m.md;
+    const float footerH = ButtonHeight(ButtonSize::Medium);
+    if (const ModalFrame modal = BeginModal("##fakeCreditsDisclaimer", modalOpt, bodyH, footerH); modal.open) {
+        draw::TextWrapped(ImGui::GetWindowDrawList(), type::Role::Body, modal.body.Min,
+                          modal.body.GetWidth(), c.textSecondary, disclaimerText);
+        ImRect footer = modal.footer;
+        ButtonOptions acceptBtn;
+        acceptBtn.variant = ButtonVariant::Primary;
+        const float acceptW = ButtonWidth("I understand, turn it on", acceptBtn);
+        if (Button("##acceptFakeCredits", TakeRight(footer, acceptW), "I understand, turn it on", acceptBtn)) {
+            settings.fakeCreditsDisclaimerAccepted = true;
+            if (pendingFakeCreditsAction_ == 1) settings.creditsEnabled = true;
+            else if (pendingFakeCreditsAction_ == 2) settings.tournamentCreditsEnabled = true;
+            else if (pendingFakeCreditsAction_ == 3) { settings.creditsEnabled = true; settings.creditsAmount = pendingFakeCreditsAmount_; }
+            else if (pendingFakeCreditsAction_ == 4) { settings.tournamentCreditsEnabled = true; settings.tournamentCreditsAmount = pendingFakeCreditsAmount_; }
+            pendingFakeCreditsAction_ = 0;
+            save("Enabled for next launch.");
+            CloseModal();
+        }
+        footer.Max.x -= m.sm;
+        ButtonOptions cancelBtn;
+        cancelBtn.variant = ButtonVariant::Secondary;
+        const float cancelW = ButtonWidth("Cancel", cancelBtn);
+        if (Button("##cancelFakeCredits", TakeRight(footer, cancelW), "Cancel", cancelBtn)) {
+            pendingFakeCreditsAction_ = 0;
+            CloseModal();
+        }
+        EndModal(modal);
+    }
+
+    ReserveTo(area.Min.y + PageBottomPadding());
+    EndScrollArea();
+}
+
+void MiscellaneousPage::DrawFakeDrops(const ImRect& content, PageContext& context) {
+    const auto& m = theme::M();
+    const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+
+    if (dropBusy_ && dropTask_.valid() &&
+        dropTask_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto result = dropTask_.get();
+        dropBusy_ = false;
+        if (context.services.loadouts) context.services.loadouts->RefreshSpawnedItems();
+        PushToast(result.first ? ToastTone::Success : ToastTone::Error,
+                  "Fake Drops", result.second.c_str());
+    }
+
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##miscFakeDrops", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto* dl = ImGui::GetWindowDrawList();
+
+    struct DropDef {
+        int productId;
+        const char* name;
+        const char* rarity;
+    };
+    static constexpr std::array<DropDef, 6> kDrops{{
+        {5302, "Sport Drop", "Uncommon"},
+        {5301, "Special Drop", "Rare"},
+        {5303, "Deluxe Drop", "Very Rare"},
+        {5300, "Import Drop", "Import"},
+        {5299, "Exotic Drop", "Exotic"},
+        {5298, "Black Market Drop", "Black Market"},
+    }};
+
+    auto* loadouts = context.services.loadouts;
+    auto* catalog = context.services.items;
+    std::array<int, 6> counts{};
+    int totalDrops = 0;
+    if (loadouts) {
+        for (const auto& spawned : loadouts->SpawnedItems()) {
+            for (size_t i = 0; i < kDrops.size(); ++i) {
+                if (spawned.productId == kDrops[i].productId) {
+                    counts[i]++;
+                    totalDrops++;
+                    break;
+                }
+            }
+        }
+    }
+
+    auto findDropItem = [&](int productId, const char* fallbackName) -> backend::Item {
+        if (catalog) {
+            for (const auto& item : catalog->All()) {
+                if (item.productId == productId) return item;
+            }
+        }
+        backend::Item fallback;
+        fallback.id = std::to_string(productId);
+        fallback.productId = productId;
+        fallback.name = fallbackName;
+        fallback.category = backend::ItemCategory::Other;
+        return fallback;
+    };
+
+    static constexpr int kMaxDropBatch = 25;
+    static constexpr int kMaxTotalFakeDrops = 100;
+
+    // Summary & bulk actions bar
+    const ImRect summaryPanel = TakeTop(area, 76.f * scale);
+    Surface(summaryPanel);
+    ImRect summaryBody = Inset(summaryPanel, m.xl, m.md);
+    const std::string summaryText = std::to_string(totalDrops) + " / " + std::to_string(kMaxTotalFakeDrops) + " fake drops spawned";
+    const ImRect delAllBox = TakeRight(summaryBody, 185.f * scale);
+    summaryBody.Max.x -= m.md;
+    const ImRect refreshBox = TakeRight(summaryBody, 100.f * scale);
+    summaryBody.Max.x -= m.md;
+    draw::TextIn(dl, type::Role::Body, TakeTop(summaryBody, 24.f * scale), c.textPrimary, summaryText.c_str());
+    draw::TextIn(dl, type::Role::Caption, TakeTop(summaryBody, 20.f * scale), c.textSecondary,
+                 "Open spawned Drops in Garage > Manage Inventory > Reward Items. Max 25 per click, 100 total.");
+
+    ButtonOptions refreshBtn;
+    refreshBtn.variant = ButtonVariant::Secondary;
+    refreshBtn.disabled = dropBusy_ || !loadouts;
+    if (Button("##refreshFakeDrops",
+               ImRect(refreshBox.Min.x, refreshBox.Min.y + 6.f * scale, refreshBox.Max.x, refreshBox.Min.y + 42.f * scale),
+               "Refresh", refreshBtn)) {
+        loadouts->RefreshSpawnedItems();
+    }
+
+    ButtonOptions delAllBtn;
+    delAllBtn.variant = ButtonVariant::Secondary;
+    delAllBtn.disabled = dropBusy_ || !loadouts || totalDrops == 0;
+    if (Button("##deleteAllFakeDrops",
+               ImRect(delAllBox.Min.x, delAllBox.Min.y + 6.f * scale, delAllBox.Max.x, delAllBox.Min.y + 42.f * scale),
+               dropBusy_ ? "Working..." : "Delete all fake drops", delAllBtn)) {
+        dropBusy_ = true;
+        dropTask_ = std::async(std::launch::async, [loadouts] {
+            std::size_t removed = 0;
+            loadouts->RefreshSpawnedItems();
+            const auto snapshot = loadouts->SpawnedItems();
+            for (const auto& item : snapshot) {
+                if (item.productId >= 5298 && item.productId <= 5303) {
+                    if (loadouts->RemoveSpawned(item)) removed++;
+                }
+            }
+            return std::make_pair(true, "Removed " + std::to_string(removed) + " fake drop" + (removed == 1 ? "." : "s."));
+        });
+    }
+
+    SkipTop(area, m.lg);
+
+    // Individual Drop rows
+    const float rowH = 68.f * scale;
+    const ImRect listPanel = TakeTop(area, rowH * static_cast<float>(kDrops.size()) + m.md * 2.f);
+    Surface(listPanel);
+    ImRect listBody = Inset(listPanel, m.xl, m.md);
+
+    for (size_t i = 0; i < kDrops.size(); ++i) {
+        const auto& def = kDrops[i];
+        ImRect row = TakeTop(listBody, rowH);
+        if (i + 1 < kDrops.size()) {
+            dl->AddLine(ImVec2(row.Min.x, row.Max.y), ImVec2(row.Max.x, row.Max.y), c.borderSubtle, 1.0f);
+        }
+
+        const ImRect delBox = TakeRight(row, 84.f * scale);
+        row.Max.x -= m.sm;
+        const ImRect spawnBox = TakeRight(row, 96.f * scale);
+        row.Max.x -= m.md;
+        const ImRect plusBox = TakeRight(row, 34.f * scale);
+        row.Max.x -= 4.f * scale;
+        const ImRect qtyBox = TakeRight(row, 38.f * scale);
+        row.Max.x -= 4.f * scale;
+        const ImRect minusBox = TakeRight(row, 34.f * scale);
+        row.Max.x -= m.md;
+
+        ImRect textCol = Inset(row, 0.f, 10.f * scale);
+        draw::TextIn(dl, type::Role::Body, TakeTop(textCol, 24.f * scale), c.textPrimary, def.name);
+        const std::string sub = std::string(def.rarity) + "  |  " + std::to_string(counts[i]) + " spawned";
+        draw::TextIn(dl, type::Role::Caption, TakeTop(textCol, 20.f * scale), c.textSecondary, sub.c_str());
+
+        const float btnY = row.Min.y + (row.GetHeight() - 34.f * scale) * 0.5f;
+        int& qty = dropQuantities_[i];
+        qty = std::clamp(qty, 1, kMaxDropBatch);
+
+        auto drawStepper = [&](const std::string& id, const ImRect& rect, const char* symbol, bool enabled) -> bool {
+            const auto hit = Interactive(id.c_str(), rect, !enabled);
+            const ImU32 bg = !enabled ? c.surface
+                : hit.held ? c.surfaceActive
+                : hit.hover > 0.01f ? c.surfaceHover : c.surfaceRaised;
+            draw::Rect(dl, rect, bg, m.radiusSm);
+            draw::RectOutline(dl, rect, c.borderSubtle, m.radiusSm);
+            draw::TextIn(dl, type::Role::SectionTitle, rect, enabled ? c.textPrimary : c.textDisabled, symbol, draw::Align::Center);
+            return enabled && hit.pressed;
+        };
+
+        if (drawStepper("##dropMinus_" + std::to_string(def.productId),
+                        ImRect(minusBox.Min.x, btnY, minusBox.Max.x, btnY + 34.f * scale),
+                        "-", !dropBusy_ && qty > 1)) {
+            qty = std::max(1, qty - 1);
+        }
+
+        const ImRect qtyRect(qtyBox.Min.x, btnY, qtyBox.Max.x, btnY + 34.f * scale);
+        draw::Rect(dl, qtyRect, c.surfaceRaised, m.radiusSm);
+        draw::RectOutline(dl, qtyRect, c.borderSubtle, m.radiusSm);
+        const std::string qtyStr = std::to_string(qty);
+        draw::TextIn(dl, type::Role::Body, qtyRect, c.textPrimary, qtyStr.c_str(), draw::Align::Center);
+
+        if (drawStepper("##dropPlus_" + std::to_string(def.productId),
+                        ImRect(plusBox.Min.x, btnY, plusBox.Max.x, btnY + 34.f * scale),
+                        "+", !dropBusy_ && qty < kMaxDropBatch)) {
+            qty = std::min(kMaxDropBatch, qty + 1);
+        }
+
+        const int remainingCapacity = std::max(0, kMaxTotalFakeDrops - totalDrops);
+        ButtonOptions spBtn;
+        spBtn.variant = ButtonVariant::Primary;
+        spBtn.disabled = dropBusy_ || !loadouts || remainingCapacity == 0;
+        if (Button((std::string("##spawnDrop_") + std::to_string(def.productId)).c_str(),
+                   ImRect(spawnBox.Min.x, btnY, spawnBox.Max.x, btnY + 34.f * scale),
+                   "Spawn", spBtn)) {
+            const auto item = findDropItem(def.productId, def.name);
+            const std::string name = def.name;
+            const int toSpawn = std::min(qty, remainingCapacity);
+            dropBusy_ = true;
+            dropTask_ = std::async(std::launch::async, [loadouts, item, name, toSpawn] {
+                std::vector<std::pair<backend::Item, int>> batch;
+                batch.reserve(static_cast<size_t>(toSpawn));
+                for (int n = 0; n < toSpawn; ++n) batch.emplace_back(item, 0);
+                std::size_t added = 0, skipped = 0;
+                if (!loadouts->SpawnItemVariants(batch, added, skipped)) {
+                    const std::string err = loadouts->LastError();
+                    return std::make_pair(false, err.empty() ? ("Could not spawn " + name + ".") : err);
+                }
+                return std::make_pair(true, "Spawned " + std::to_string(added) + " " + name + (added == 1 ? "." : "s."));
+            });
+        }
+
+        ButtonOptions rmBtn;
+        rmBtn.variant = ButtonVariant::Secondary;
+        rmBtn.disabled = dropBusy_ || !loadouts || counts[i] == 0;
+        if (Button((std::string("##deleteDrop_") + std::to_string(def.productId)).c_str(),
+                   ImRect(delBox.Min.x, btnY, delBox.Max.x, btnY + 34.f * scale),
+                   "Delete", rmBtn)) {
+            const int pid = def.productId;
+            const std::string name = def.name;
+            const int toDelete = std::min(qty, counts[i]);
+            dropBusy_ = true;
+            dropTask_ = std::async(std::launch::async, [loadouts, pid, name, toDelete] {
+                loadouts->RefreshSpawnedItems();
+                const auto snapshot = loadouts->SpawnedItems();
+                int removed = 0;
+                for (const auto& item : snapshot) {
+                    if (item.productId == pid) {
+                        if (loadouts->RemoveSpawned(item)) {
+                            removed++;
+                            if (removed >= toDelete) break;
+                        }
+                    }
+                }
+                if (removed == 0) {
+                    const std::string err = loadouts->LastError();
+                    return std::make_pair(false, err.empty() ? ("No spawned " + name + " found.") : err);
+                }
+                return std::make_pair(true, "Removed " + std::to_string(removed) + " " + name + (removed == 1 ? "." : "s."));
+            });
+        }
+    }
+
+    ReserveTo(area.Min.y + PageBottomPadding());
+    EndScrollArea();
+}
+
 
 }  // namespace rs::ui

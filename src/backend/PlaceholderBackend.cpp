@@ -1027,17 +1027,19 @@ public:
             if (!first) first = &item;
             const auto key = (static_cast<unsigned long long>(static_cast<unsigned int>(item.productId)) << 8) |
                              static_cast<unsigned int>(paintId);
-            if (seen.insert(key).second)
+            const bool stackableDrop = item.productId >= 5298 && item.productId <= 5303 && paintId == 0;
+            if (stackableDrop || seen.insert(key).second)
                 variants.push_back({{"productId", item.productId}, {"paintId", paintId}});
         }
         if (!first) { lastError_ = "The preset has no items."; return false; }
         return ApplyVariants(variants, *first, added, skipped);
     }
     bool RefreshSpawnedItems() override {
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         return SyncPrivateMatchLoadout();
     }
-    const std::vector<SpawnedLocalItem>& SpawnedItems() const override {
+    std::vector<SpawnedLocalItem> SpawnedItems() const override {
+        std::lock_guard<std::mutex> lock(spawnedCacheMutex_);
         auto path = LocalStateFolder() / L"spawned-local-products.json";
         try {
             if (!std::filesystem::is_regular_file(path) && std::filesystem::is_regular_file(path.wstring() + L".bak"))
@@ -1101,7 +1103,7 @@ public:
             lastError_ = toolError.empty() ? "The local item could not be removed." : toolError;
             return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         if (!SyncPrivateMatchLoadout()) return false;
         return true;
     }
@@ -1159,7 +1161,7 @@ public:
         } catch (...) {
             lastError_ = "The bulk removal helper returned an unreadable result."; return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         if (!SyncPrivateMatchLoadout()) return false;
         return true;
     }
@@ -1214,7 +1216,7 @@ private:
         } catch (...) {
             lastError_ = "The bulk inventory helper returned an unreadable result."; return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         return SyncPrivateMatchLoadout();
     }
     bool SpawnLiveVariants(const nlohmann::json& variants, std::size_t& added, std::size_t& skipped) {
@@ -1225,7 +1227,7 @@ private:
         }
         wchar_t response[4096]{};
         const int code = runtime.spawnLive(Wide(variants.dump()).c_str(), response, static_cast<int>(std::size(response)));
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         try {
             const auto result = nlohmann::json::parse(Narrow(response));
             if (code != 0 || !result.value("success", false)) {
@@ -1406,8 +1408,14 @@ private:
         return nullptr;
     }
 
+    void InvalidateSpawnedCache() const {
+        std::lock_guard<std::mutex> lock(spawnedCacheMutex_);
+        spawnedCacheReady_ = false;
+    }
+
     std::vector<Loadout> loadouts_;
     std::string lastError_;
+    mutable std::mutex spawnedCacheMutex_;
     mutable std::vector<SpawnedLocalItem> spawnedCache_;
     mutable std::filesystem::file_time_type spawnedCacheWrite_{};
     mutable bool spawnedCacheReady_ = false;
@@ -1725,8 +1733,10 @@ public:
     }
     bool SetMainMenuBackground(const MainMenuBackgroundConfig& config) override {
         std::lock_guard lock(catalogOperationMutex_);
-        if (rs::app::HolidayEvent::IsChristmasLobbyActive()) {
-            lastError_ = "Lobby is locked while Christmas Branding (Intro + Lobby) is active. Switch to Intro only or Off first.";
+        if (const auto season = rs::app::HolidayEvent::LobbySeason()) {
+            lastError_ = std::string("Lobby is locked while ") +
+                (*season == rs::app::BrandingSeason::NewYear ? "New Year" : "Christmas") +
+                " Branding (Intro + Lobby) is active. Switch to Intro only or Off first.";
             return false;
         }
         if (config.enabled && !SupportedLobbyBackground(config.id, config.extra && ExtraLobbyReady())) {
@@ -3350,8 +3360,8 @@ std::filesystem::path IntroLogoRoot() {
         : std::filesystem::path();
 }
 
-void LogIntroLogo(const std::string&) {
-    rs::ui::LogWarning("Launch", "The custom start screen was skipped. The game can still launch. [RS-L02]");
+void LogIntroLogo(const std::string& reason) {
+    rs::ui::LogWarningDetailed("Launch", "The custom start screen was skipped. The game can still launch. [RS-L02]", reason);
 }
 
 std::filesystem::path RocketLeagueWebCache() {
@@ -3435,13 +3445,10 @@ bool RestoreIntroLogoFiles(std::string& error) {
             const auto backup = root / L"TransactionOriginal" / std::filesystem::u8path(name);
             const std::string originalHash = file.at("originalSha256").get<std::string>();
             const std::string installedHash = file.at("installedSha256").get<std::string>();
-            const std::string liveHash = Sha256File(live);
-            if (liveHash == originalHash) continue;
-            // The game can evict a disposable cache entry between sessions.
-            // Do not recreate it, and do not confuse an unreadable file with absence.
-            if (liveHash.empty() && IntroCacheFileIsConfirmedMissing(live)) continue;
-            if (liveHash != installedHash || Sha256File(backup) != originalHash)
-                throw std::runtime_error("A Rocket League WebCache file changed unexpectedly; recovery was preserved.");
+            const auto recovery = ChooseIntroCacheRecovery(live, backup, originalHash, installedHash, Sha256File);
+            if (recovery == IntroCacheRecovery::Keep) continue;
+            if (recovery == IntroCacheRecovery::Blocked)
+                throw std::runtime_error("A Rocket League start-screen file or its backup could not be read; recovery was preserved.");
             const auto stage = std::filesystem::path(live.wstring() + L".rocketswap-intro-restore");
             std::filesystem::copy_file(backup, stage, std::filesystem::copy_options::overwrite_existing);
             if (Sha256File(stage) != originalHash || !MoveFileExW(stage.c_str(), live.c_str(),
@@ -3461,12 +3468,11 @@ bool InstallIntroLogoFiles(LaunchPlatform platform, const std::filesystem::path&
     const auto root = IntroLogoRoot(), webCache = RocketLeagueWebCache();
     const auto cooked = gameRoot / L"TAGame" / L"CookedPCConsole";
     const auto imagesDir = ExecutableFolder() / L"assets" / L"images";
-    const auto seasonalImage = imagesDir / L"rocket-league-intro-logo-christmas.png";
+    const auto seasonalIntro = rs::app::HolidayEvent::AppBranding().intro;
     std::error_code imgEc;
-    const auto image = (rs::app::HolidayEvent::IsChristmasBrandingActive() &&
-                        std::filesystem::is_regular_file(seasonalImage, imgEc))
-        ? seasonalImage
-        : (imagesDir / L"rocket-league-intro-logo.png");
+    const auto image = seasonalIntro && std::filesystem::is_regular_file(imagesDir / seasonalIntro, imgEc)
+        ? imagesDir / seasonalIntro
+        : imagesDir / L"rocket-league-intro-logo.png";
     if (root.empty() || !std::filesystem::is_directory(webCache) || !std::filesystem::is_directory(cooked)) {
         error = "Rocket League's start-screen cache is not initialized. Launch the game once normally, then close it.";
         return false;
@@ -3690,11 +3696,13 @@ public:
                 std::filesystem::is_regular_file(IntroLogoRoot() / L"installed.json");
             res.installed = InstallIntroLogoFiles(platform, launchRoot, res.error);
             if (!res.installed) {
-                if (recoveryWasPending ||
+                // Only an unfinished recovery blocks the launch. Once it is done,
+                // new branding that cannot be prepared is skipped like any other.
+                if ((recoveryWasPending && std::filesystem::is_regular_file(IntroLogoRoot() / L"installed.json")) ||
                     std::filesystem::is_regular_file(IntroLogoRoot() / L"transaction.pending")) {
                     res.fatal = true;
                 } else {
-                    LogIntroLogo("Skipped optional local start-screen branding: " + res.error);
+                    LogIntroLogo(res.error);
                 }
             }
             return res;

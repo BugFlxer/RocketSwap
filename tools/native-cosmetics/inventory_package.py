@@ -8,6 +8,7 @@ import native_avatar as avatar
 from underglow_package import Code, Script, bytes_code, ref, integer, number, cat, call, native, context, value
 
 STOCK = '860325bd64cbbfd9094c21518f19ff20058a6d06544cb58f9b91353d0f88094d'
+LOCAL_DROP_INSTANCE_PREFIX = '525344524f500001'
 SUPPORTED_STOCK = frozenset({
     STOCK,
     '9f91e50889c3a069cb01fff3d3a537887c9272e29047cbac09cff11798238c24',
@@ -59,7 +60,7 @@ HASHES = {
 }
 
 
-def changes(p, capability):
+def changes(p, capability, shop_enabled=False):
     paths={p.resolve_object_path(i):i for i in range(1,len(p.exports)+1)}
     names={n.name:i for i,n in enumerate(p.names)}
     def field(name):return ref(1,paths['PsyNetConnection_X.'+name])
@@ -141,14 +142,114 @@ def changes(p, capability):
     index,r=checked('HandleWebSocketConnect');result[index]=prefix(r,static_timer('Set',number(1.0),bytes_code(b'\x27')))
     index,r=checked('Dispose');result[index]=prefix(r,static_timer('Clear'),(47,))
     # Acknowledgements for our inbox never enter the official WebSocket.
+    # Only add purchase/blueprint interception when Fake Credits or Fake
+    # Tournament Credits were enabled at launch so disabled sessions stay stock.
     index,r=checked('SendMessage');param=ref(0x2b,paths['PsyNetConnection_X.SendMessage.Message'])
     reply=context(header(param),call(-570,text('PsyResponseID')),-1164)
-    start=Script();start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
-    start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'stock')
-    start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
+    start=Script()
+    if shop_enabled:
+        service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
+        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_purchase')
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
+        start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
+        # Intercept ALL purchase and blueprint-build RPCs (Item Shop, Bundles,
+        # Tournament Cups, Rocket Pass Premium/Tiers, Blueprints, MTX) so none
+        # can ever reach the official PsyNet WebSocket while Fake Credits are on.
+        start.mark('check_purchase')
+        start.unless(native(0x9b,native(0xd1,service_hdr,text('Purchase'),bytes_code(b'\x28'),bytes_code(b'\x27'),integer(-1)),integer(-1)),'check_blueprint')
+        start.jump('intercept_purchase')
+        start.mark('check_blueprint')
+        start.unless(native(0x9b,native(0xd1,service_hdr,text('BuildBlueprint'),bytes_code(b'\x28'),bytes_code(b'\x27'),integer(-1)),integer(-1)),'check_unlock')
+        start.mark('intercept_purchase')
+        # Fail closed: if HttpMessenger is unavailable, drop the purchase
+        # (return None) instead of letting it fall through to the WebSocket.
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'drop_purchase')
+        start.add(value(context(header(param),call(-567,field('Headers')))))
+        start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
+        start.mark('drop_purchase')
+        start.add(bytes_code(b'\x04\x2a'))
+    else:
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
+        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_unlock')
+        start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
+    # Spawned Drop unlocks (tagged with RocketSwap's dedicated drop instance
+    # prefix) route through the local HTTP relay while real Psyonix Drops
+    # (including modern 128-bit GUIDs with non-zero UpperBits) stay on the
+    # untouched official WebSocket.
+    start.mark('check_unlock')
+    start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
+    service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
+    start.unless(native(0xcc,native(0x80,service_hdr,integer(24)),text('Products/UnlockContainer')),'stock')
+    unlock_body=value(context(param,call(paths['PsyNetMessage_X.GetBodyText']),paths['PsyNetMessage_X.GetBodyText.ReturnValue']))
+    start.unless(native(0x9b,native(0xd1,unlock_body,text(LOCAL_DROP_INSTANCE_PREFIX),bytes_code(b'\x28'),bytes_code(b'\x27'),integer(-1)),integer(-1)),'stock')
+    start.add(value(context(header(param),call(-567,field('Headers')))))
+    start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
     start.add(set_header(param,'PsyInventoryToken',capability))
     start.add(bytes_code(b'\x04')+value(http_send(param)))
     start.mark('stock');result[index]=prefix(r,start.finish(),(1,51))
+    # Passively mirror container drop tables to TitleProxyHost after Rocket League
+    # finishes processing them. Real shop/crate catalogues and wallet responses are
+    # mirrored only when Fake Credits or Fake Tournament Credits are enabled.
+    recv_idx=paths.get('PsyNetConnection_X.ReceiveMessage')
+    if recv_idx is not None:
+        recv_raw=p.object_data(p.exports[recv_idx-1])
+        recv_mem,recv_sz=struct.unpack_from('<II',recv_raw,40)
+        recv_stock=recv_raw[48:48+recv_sz]
+        if recv_stock.endswith(b'\x04\x0b\x4c'):
+            msg_param=ref(0x2b,paths['PsyNetConnection_X.ReceiveMessage.Message'])
+            body_text=value(context(msg_param,call(paths['PsyNetMessage_X.GetBodyText']),paths['PsyNetMessage_X.GetBodyText.ReturnValue']))
+            recv_s=Script()
+            recv_s.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'recv_done')
+            # The game replaces its item list with the official inventory after
+            # login and on later reloads. Report those replies so TitleProxyHost
+            # sends spawned items afterwards. XPInfoResponse is only requested
+            # once the startup inventory has been applied. Messages that name a
+            # service are requests, including our own item delivery.
+            recv_header=lambda name:context(header(msg_param),call(-570,text(name)),-1164)
+            contains=lambda needle:native(0x9b,native(0xd1,body_text,text(needle),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1))
+            recv_s.unless(native(0xcc,recv_header('PsyService'),text('')),'check_cache')
+            recv_s.unless(contains('"XPInfoResponse"'),'check_inventory')
+            recv_s.jump('inventory_reply')
+            recv_s.mark('check_inventory')
+            recv_s.unless(contains('"ProductData"'),'check_cache')
+            recv_s.mark('inventory_reply')
+            recv_s.add(set_header(msg_param,'PsyInventorySync','1'))
+            recv_s.mark('check_cache')
+            if shop_enabled:
+                recv_s.unless(native(0x9b,native(0xd1,body_text,text('ShopItemCostID'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'check_wallet')
+                recv_s.jump('send_cache')
+                recv_s.mark('check_wallet')
+                recv_s.unless(native(0x9b,native(0xd1,body_text,text('"Currencies"'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'check_tour_id')
+                recv_s.jump('send_cache')
+                recv_s.mark('check_tour_id')
+                recv_s.unless(native(0x9b,native(0xd1,body_text,text('"TournamentCurrencyID"'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'check_drops')
+                recv_s.mark('send_cache')
+                recv_s.add(set_header(msg_param,'PsyService','RocketSwap/ShopCache 1'))
+                recv_s.add(set_header(msg_param,'PsyInventoryToken',capability))
+                recv_s.add(value(http_send(msg_param)))
+                recv_s.jump('recv_done')
+                recv_s.mark('check_drops')
+            recv_s.unless(native(0x9b,native(0xd1,body_text,text('ContainerDrops'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'check_sync')
+            recv_s.add(set_header(msg_param,'PsyService','RocketSwap/DropCache 1'))
+            recv_s.add(set_header(msg_param,'PsyInventoryToken',capability))
+            recv_s.add(value(http_send(msg_param)))
+            recv_s.jump('recv_done')
+            recv_s.mark('check_sync')
+            recv_s.unless(native(0xcc,recv_header('PsyInventorySync'),text('1')),'recv_done')
+            recv_s.add(set_header(msg_param,'PsyService','RocketSwap/InventorySync 1'))
+            recv_s.add(set_header(msg_param,'PsyInventoryToken',capability))
+            recv_s.add(value(http_send(msg_param)))
+            recv_s.mark('recv_done');recv_s.add(bytes_code(b'\x04\x0b\x4c'))
+            extra=recv_s.finish(recv_mem-3)
+            recv_out=bytearray(recv_raw[:48]+recv_stock[:-3]+extra.data+recv_raw[48+recv_sz:])
+            struct.pack_into('<II',recv_out,40,recv_mem-3+extra.memory,recv_sz-3+len(extra.data))
+            result[recv_idx]=bytes(recv_out)
     # Return OnlinePlayer.PlayerName from LocalPlayer_X.GetNickname when non-empty
     # so live lobby name changes propagate into ?Name= on server travel (server-sided)
     # without dropping the active PsyNet party connection.
@@ -173,10 +274,10 @@ def changes(p, capability):
     return result
 
 
-def build(source,target,keys,capability,work,developer=False):
+def build(source,target,keys,capability,work,developer=False,shop_enabled=False):
     supported_stock_hash(source)
     provider=editor.DecryptionProvider(str(keys));plain=work/'inventory.plain';editor.unpack_package(str(source),str(plain),provider)
-    p=editor.parse_decrypted_package(plain);edits=changes(p,capability)
+    p=editor.parse_decrypted_package(plain);edits=changes(p,capability,shop_enabled=shop_enabled)
     if developer:
         import developer_native_bridge
         bridge=developer_native_bridge.changes(p)

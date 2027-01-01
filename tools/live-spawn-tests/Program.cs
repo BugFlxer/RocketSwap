@@ -11,6 +11,8 @@ if (args.Length == 2 && args[0] == "--registry-writer") {
     return;
 }
 await LiveCreditTests.Run();
+LocalShopSafetyTests.Run();
+LocalDropSafetyTests.Run();
 string folder = Path.Combine(Path.GetTempPath(), "rs-live-test-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(folder);
 string registry = Path.Combine(folder, "registry.json");
@@ -225,10 +227,10 @@ var currentSession = typeof(ProductDeliveryRelay).GetField("liveSession", Bindin
 socket.OnSend = normalSend;
 var restoreItems = typeof(ProductDeliveryRelay).GetMethod("RestoreRegisteredItemsAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
 int beforeRestore = socket.Messages;
-await (Task)restoreItems.Invoke(relay, new[] { currentSession })!;
+await (Task)restoreItems.Invoke(relay, new[] { currentSession, null, false })!;
 Check(socket.Messages > beforeRestore, "Cached-inventory launch never restored registered items.");
 int afterRestore = socket.Messages;
-await (Task)restoreItems.Invoke(relay, new[] { currentSession })!;
+await (Task)restoreItems.Invoke(relay, new[] { currentSession, null, false })!;
 Check(socket.Messages == afterRestore, "Repeated restore duplicated already delivered IDs.");
 string registryBeforeRecovery = File.ReadAllText(registry);
 File.WriteAllText(registry, "[");

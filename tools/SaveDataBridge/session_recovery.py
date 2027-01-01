@@ -1,4 +1,5 @@
 """Remove session-only products and WebCache branding without deleting RS selections."""
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -13,6 +14,25 @@ import time
 import uuid
 
 import local_product_registry as registry
+
+
+@contextlib.contextmanager
+def creating(path):
+    """Explain a new file or folder that Windows refused in the save folder.
+
+    Controlled folder access can answer "file not found" or "access denied" when
+    a program it does not know creates a file in Documents. The save folder does
+    exist then, so "a required file is missing" sent players the wrong way
+    (issue 179). Any other failure keeps its own error.
+    """
+    try:
+        yield
+    except (FileNotFoundError, PermissionError) as error:
+        if (error.filename is None or os.path.normcase(os.path.abspath(error.filename)) != os.path.normcase(os.path.abspath(path))
+                or path.exists() or not path.parent.is_dir()):
+            raise
+        from nixwrap.save_file._validation import SaveProblem
+        raise SaveProblem('write_blocked', 'save_folder_write', type(error).__name__, errno=error.errno) from error
 
 
 class GameProcessBlocked(OSError):
@@ -171,6 +191,25 @@ def prepare_session(selected_save=None):
     with registry.locked(root / 'session-cleanup.lock'):
         records = registry.update(root / 'spawned-local-products.json')
         if not records: return {'success': True, 'prepared': 0}
+        if any(isinstance(r, dict) and s.is_fake_drop_product(int(r.get('ProductID', 0) or 0)) and
+               not s.has_local_drop_prefix(r.get('InstanceID')) for r in records):
+            records = registry.update(
+                root / 'spawned-local-products.json',
+                lambda current: s.migrate_legacy_drop_records(current)[0],
+            )
+        fake_credits_active = False
+        try:
+            appearance_cfg = root / 'Appearance' / 'settings.json'
+            if appearance_cfg.exists():
+                raw_cfg = json.loads(appearance_cfg.read_text('utf-8'))
+                fake_credits_active = bool(raw_cfg.get('fakeCreditsDisclaimerAccepted', False)) and bool(
+                    raw_cfg.get('creditsEnabled', False) or raw_cfg.get('tournamentCreditsEnabled', False)
+                )
+        except Exception:
+            fake_credits_active = False
+        if not fake_credits_active:
+            records = [r for r in records if r.get('FakeShopPurchase') is not True]
+            if not records: return {'success': True, 'prepared': 0}
         # New offline selections must first arrive as acknowledged rewards.
         # Pre-inserting them in the save makes RewardResult see duplicates and
         # suppresses the NEW ITEM reveal. Keep confirmed items cached for presets.
@@ -197,7 +236,7 @@ def prepare_session(selected_save=None):
                 before = snapshots[source].sha256
                 stage = source.with_name(source.name + '.prepare-' + uuid.uuid4().hex)
                 stages.append([source, stage, before, 0, source_stat])
-                stages[-1][3] = s.build_registered(source, cached_records, stage)
+                with creating(stage): stages[-1][3] = s.build_registered(source, cached_records, stage)
                 import car_preset
                 import preset_recovery
                 replayed = preset_recovery.replay(root, stage, source, records)
@@ -215,7 +254,8 @@ def prepare_session(selected_save=None):
             for source, stage, before, prepared, source_stat in stages:
                 if not prepared: continue
                 backup = source.parent / 'RocketSwap Backups' / (source.stem + '-prepare-' + uuid.uuid4().hex + '.save')
-                backup.parent.mkdir(exist_ok=True); shutil.copyfile(source, backup)
+                with creating(backup.parent): backup.parent.mkdir(exist_ok=True)
+                with creating(backup): shutil.copyfile(source, backup)
                 require_closed()
                 if digest(source) != before or digest(backup) != before or source.stat().st_mtime_ns != source_stat.st_mtime_ns:
                     raise OSError('The game save changed during inventory preparation; it was preserved.')
@@ -265,13 +305,14 @@ def restore_inventory(root, selected_save=None, owner_token=None, only_instances
             before = snapshot.sha256
             stage = source.with_name(source.name + '.session-' + uuid.uuid4().hex)
             try:
-                count = s.remove_instances(source, ids, stage)
+                with creating(stage): count = s.remove_instances(source, ids, stage)
                 scrub_references(stage, wanted)
                 if digest(stage) == before: continue
                 import preset_recovery
                 preset_recovery.remember(root, source, parsed, s.parse_savedata(stage), wanted)
                 backup = source.parent / 'RocketSwap Backups' / (source.stem + '-session-' + uuid.uuid4().hex + '.save')
-                backup.parent.mkdir(exist_ok=True); shutil.copyfile(source, backup)
+                with creating(backup.parent): backup.parent.mkdir(exist_ok=True)
+                with creating(backup): shutil.copyfile(source, backup)
                 require_closed()
                 if digest(source) != before or digest(backup) != before or source.stat().st_mtime_ns != source_stat.st_mtime_ns:
                     raise OSError('The game save changed during cleanup; it was preserved.')
@@ -315,8 +356,10 @@ def restore_webcache(root):
         # A missing branded file needs no restoration or resurrection.
         if not live.exists(): continue
         if live.is_file() and digest(live) == original: continue
-        if not live.is_file() or digest(live) != record['installedSha256'].lower():
-            raise OSError('The branded WebCache changed outside RocketSwap; recovery was preserved.')
+        if not live.is_file(): raise OSError('A branded WebCache entry is no longer a file; recovery was preserved.')
+        # The game also downloads newer pictures over branded ones. That file is
+        # the game's own and the branding is already gone, so leave it alone.
+        if digest(live) != record['installedSha256'].lower(): continue
         if not backup.is_file() or digest(backup) != original:
             raise OSError('The WebCache recovery backup is missing or failed verification; recovery was preserved.')
         stage = live.with_name(live.name + '.session-restore')
